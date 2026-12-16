@@ -264,7 +264,8 @@ internal class MainController : ApplicationContext
             if (result is not DialogResult.OK)
                 return;
 
-            // Graceful quit first so the outgoing Stay signed in session can be refreshed on next launch.
+            // Suppress exit watch before closing Riot, otherwise Deceive may Environment.Exit
+            // before the replacement process starts.
             RiotAccountSwitcher.CloseRiotForSessionWork(offerCancel: false);
             Thread.Sleep(500);
 
@@ -286,6 +287,8 @@ internal class MainController : ApplicationContext
             if (result is not DialogResult.OK)
                 return;
 
+            // Suppress so the exit watcher does not race Application.Exit with Environment.Exit.
+            StartupHandler.SuppressRiotExitWatch();
             Utils.GracefulStopRiotClient(TimeSpan.FromSeconds(8));
             Utils.KillProcesses();
             SaveStatus();

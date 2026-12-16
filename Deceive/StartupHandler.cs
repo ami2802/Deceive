@@ -12,6 +12,15 @@ internal static class StartupHandler
 {
     public static string DeceiveTitle => "Deceive " + Utils.DeceiveVersion;
 
+    /// <summary>
+    /// When true, Riot Client exits are expected (save/switch/restart) and must not
+    /// tear down Deceive. Cleared when we attach a fresh exit watcher.
+    /// </summary>
+    private static volatile bool SuppressRiotClientExitWatch;
+
+    private static string? MonitoredRiotClientPath;
+    private static string? MonitoredRiotClientProxyArgs;
+
     // Arguments are parsed through System.CommandLine.DragonFruit.
     /// <param name="args">The game to be launched, or automatically determined if not passed.</param>
     /// <param name="gamePatchline">The patchline to be used for launching the game.</param>
@@ -185,12 +194,18 @@ internal static class StartupHandler
             startArgs.Arguments += $" -- {gameParams}";
 
         Trace.WriteLine($"About to launch Riot Client with parameters:\n{startArgs.Arguments}");
+        // Remember the Deceive proxy args so a tray account-save can relaunch the client
+        // without dropping chat masking.
+        MonitoredRiotClientPath = riotClientPath;
+        MonitoredRiotClientProxyArgs = $"--client-config-url=\"http://127.0.0.1:{proxyServer.ConfigPort}\"";
+        if (riotClientParams is not null)
+            MonitoredRiotClientProxyArgs += $" {riotClientParams}";
+
         var riotClient = Process.Start(startArgs);
         // Kill Deceive when Riot Client has exited, so no ghost Deceive exists.
+        // (Exits that Deceive itself caused for session work are ignored — see SuppressRiotExitWatch.)
         if (riotClient is not null)
-        {
             ListenToRiotClientExit(riotClient);
-        }
 
         var mainController = new MainController();
 
@@ -221,13 +236,82 @@ internal static class StartupHandler
         Trace.WriteLine(Environment.StackTrace);
     }
 
+    /// <summary>
+    /// Tell the exit watcher that Deceive is about to close the Riot Client on purpose
+    /// (account save/switch, restart, quit). Without this, ListenToRiotClientExit would
+    /// Environment.Exit after ~3s and look like Deceive "crashed" with the client.
+    /// </summary>
+    internal static void SuppressRiotExitWatch()
+    {
+        SuppressRiotClientExitWatch = true;
+        Trace.WriteLine("Riot Client exit watch suppressed (Deceive-managed close).");
+    }
+
+    /// <summary>
+    /// Monitor <paramref name="riotClientProcess"/> (or the currently running client) again.
+    /// Clears the suppress flag so a later user quit still ends Deceive.
+    /// </summary>
+    internal static void WatchRiotClient(Process? riotClientProcess = null)
+    {
+        var process = riotClientProcess ?? Utils.GetRiotClientProcess();
+        if (process is null)
+        {
+            SuppressRiotClientExitWatch = false;
+            Trace.WriteLine("No Riot Client to watch; exit watch left inactive.");
+            return;
+        }
+
+        ListenToRiotClientExit(process);
+    }
+
+    /// <summary>
+    /// Start the Riot Client again under Deceive's proxy after a managed close (e.g. tray save).
+    /// Does not auto-launch a game product — just the client with Stay signed in restored on disk.
+    /// </summary>
+    internal static Process? RelaunchRiotClientAfterSessionWork()
+    {
+        var path = MonitoredRiotClientPath ?? Utils.GetRiotClientPath();
+        if (path is null)
+        {
+            Trace.WriteLine("Cannot relaunch Riot Client: path unknown.");
+            return null;
+        }
+
+        var args = MonitoredRiotClientProxyArgs ?? string.Empty;
+        Trace.WriteLine($"Relaunching Riot Client after session work:\n{args}");
+        try
+        {
+            return Process.Start(new ProcessStartInfo { FileName = path, Arguments = args });
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"Failed to relaunch Riot Client: {ex}");
+            return null;
+        }
+    }
+
     private static void ListenToRiotClientExit(Process riotClientProcess)
     {
+        // Attaching a watcher means we are back in normal "user quit ends Deceive" mode.
+        SuppressRiotClientExitWatch = false;
+
         riotClientProcess.EnableRaisingEvents = true;
-        riotClientProcess.Exited += async (sender, e) =>
+        riotClientProcess.Exited += async (_, _) =>
         {
             Trace.WriteLine("Detected Riot Client exit.");
+            if (SuppressRiotClientExitWatch)
+            {
+                Trace.WriteLine("Ignoring Riot Client exit (Deceive-managed close).");
+                return;
+            }
+
             await Task.Delay(3000); // wait for a bit to ensure this is not a relaunch triggered by the RC
+
+            if (SuppressRiotClientExitWatch)
+            {
+                Trace.WriteLine("Ignoring Riot Client exit after wait (Deceive-managed close).");
+                return;
+            }
 
             var newProcess = Utils.GetRiotClientProcess();
             if (newProcess is not null)

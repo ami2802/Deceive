@@ -139,7 +139,8 @@ internal static class RiotAccountSwitcher
 
     /// <summary>
     /// Save the currently signed-in Riot session as the given profile.
-    /// Closes Riot first so session tokens are flushed to disk.
+    /// Closes Riot first so session tokens are flushed to disk, keeps Deceive alive,
+    /// then relaunches the Riot Client if it was running.
     /// </summary>
     internal static bool SaveCurrentAs(RiotAccountProfile profile)
     {
@@ -155,8 +156,12 @@ internal static class RiotAccountSwitcher
         if (result is not DialogResult.OK)
             return false;
 
+        var riotWasRunning = Utils.IsClientRunning();
+
         if (!CloseRiotForSessionWork(offerCancel: false))
         {
+            // If close failed, resume watching whatever is still running.
+            StartupHandler.WatchRiotClient();
             MessageBox.Show(
                 "Deceive could not close the Riot Client. Close it manually, then try saving again.",
                 StartupHandler.DeceiveTitle,
@@ -173,6 +178,17 @@ internal static class RiotAccountSwitcher
         try
         {
             RiotAccountStore.CaptureLiveSession(profile);
+
+            if (riotWasRunning)
+            {
+                var relaunched = StartupHandler.RelaunchRiotClientAfterSessionWork();
+                StartupHandler.WatchRiotClient(relaunched);
+            }
+            else
+            {
+                StartupHandler.WatchRiotClient();
+            }
+
             MessageBox.Show(
                 "Saved the current sign-in as the " + profile.DisplayName() + " account.\n\n" +
                 "When you launch " + profile.DisplayName() + " through Deceive, this account will be restored automatically.",
@@ -186,6 +202,16 @@ internal static class RiotAccountSwitcher
         catch (Exception ex)
         {
             Trace.WriteLine($"Account switcher: save failed: {ex}");
+            if (riotWasRunning)
+            {
+                var relaunched = StartupHandler.RelaunchRiotClientAfterSessionWork();
+                StartupHandler.WatchRiotClient(relaunched);
+            }
+            else
+            {
+                StartupHandler.WatchRiotClient();
+            }
+
             MessageBox.Show(
                 "Could not save the " + profile.DisplayName() + " account:\n\n" + ex.Message,
                 StartupHandler.DeceiveTitle,
@@ -309,6 +335,8 @@ internal static class RiotAccountSwitcher
 
         try
         {
+            // Prevent ListenToRiotClientExit from treating this as a user quit and exiting Deceive.
+            StartupHandler.SuppressRiotExitWatch();
             Utils.GracefulStopRiotClient(TimeSpan.FromSeconds(12));
             Utils.KillProcesses();
             // Allow disk flush / handle release after exit.
