@@ -109,14 +109,18 @@ internal static class RiotAccountStore
         }
     }
 
-    internal static string? LiveFingerprint()
+    /// <summary>
+    /// Stable account id (PUUID / <c>sub</c>) from the live session file, if readable.
+    /// Survives refresh-token rotation; unlike hashing the refresh token itself.
+    /// </summary>
+    internal static string? LiveAccountId()
     {
         var path = Items[0].ResolveLivePath();
         if (path is null || !File.Exists(path))
             return null;
         try
         {
-            return FingerprintFromSettings(File.ReadAllText(path));
+            return AccountIdFromSettings(File.ReadAllText(path));
         }
         catch
         {
@@ -154,6 +158,14 @@ internal static class RiotAccountStore
         if (!LiveSettingsHasTokens())
             throw new InvalidOperationException(
                 "No signed-in Riot session was found on disk. Sign in with \"Stay signed in\", then save again.");
+
+        // Require a stable account id so later switches can tell this account apart after
+        // refresh-token rotation (hashing the refresh token itself is not safe).
+        var accountId = LiveAccountId();
+        if (accountId is null)
+            throw new InvalidOperationException(
+                "Could not read a stable account id from the Riot session file. " +
+                "Sign in with \"Stay signed in\", close the client normally, then save again.");
 
         var staging = ProfileDir(profile) + ".staging";
         var finalDir = ProfileDir(profile);
@@ -198,7 +210,7 @@ internal static class RiotAccountStore
             mapping.Profiles[profile.Id()] = new ProfileMeta
             {
                 SavedAt = DateTimeOffset.UtcNow.ToString("o"),
-                Fingerprint = LiveFingerprint()
+                AccountId = accountId
             };
             mapping.CurrentProfile = profile.Id();
             SaveMapping(mapping);
@@ -275,7 +287,7 @@ internal static class RiotAccountStore
             var mapping = LoadMapping();
             mapping.CurrentProfile = profile.Id();
             if (mapping.Profiles.TryGetValue(profile.Id(), out var meta))
-                meta.Fingerprint = LiveFingerprint() ?? meta.Fingerprint;
+                meta.AccountId = LiveAccountId() ?? meta.AccountId;
             SaveMapping(mapping);
         }
         catch
@@ -365,35 +377,140 @@ internal static class RiotAccountStore
         SaveMapping(mapping);
     }
 
-    internal static bool IsCurrentProfile(RiotAccountProfile profile)
-    {
-        var mapping = LoadMapping();
-        return string.Equals(mapping.CurrentProfile, profile.Id(), StringComparison.OrdinalIgnoreCase);
-    }
-
+    /// <summary>
+    /// True when the live session's stable account id matches the id stored for this profile.
+    /// Uses PUUID / <c>sub</c>, not the refresh token (which Riot rotates during a session).
+    /// </summary>
     internal static bool LiveMatchesProfile(RiotAccountProfile profile)
     {
         var mapping = LoadMapping();
-        if (!mapping.Profiles.TryGetValue(profile.Id(), out var meta) || string.IsNullOrEmpty(meta.Fingerprint))
+        if (!mapping.Profiles.TryGetValue(profile.Id(), out var meta) || string.IsNullOrEmpty(meta.AccountId))
             return false;
-        var live = LiveFingerprint();
-        return live is not null && string.Equals(live, meta.Fingerprint, StringComparison.OrdinalIgnoreCase);
+        var live = LiveAccountId();
+        return live is not null && string.Equals(live, meta.AccountId, StringComparison.OrdinalIgnoreCase);
     }
 
-    internal static string? FingerprintFromSettings(string contents)
+    /// <summary>
+    /// Which saved profile owns the live account, by stable account id. Null if unknown or unmatched.
+    /// </summary>
+    internal static RiotAccountProfile? FindProfileMatchingLive()
     {
-        var token = ExtractYamlValue(contents, "refresh_token");
-        if (string.IsNullOrWhiteSpace(token) || token is "''" or "\"\"" or "~" or "null")
+        var live = LiveAccountId();
+        if (live is null)
             return null;
-        using var sha = SHA256.Create();
-        var hash = sha.ComputeHash(Encoding.UTF8.GetBytes(token.Trim().Trim('"', '\'')));
-        return BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant();
+
+        var mapping = LoadMapping();
+        foreach (var profile in new[] { RiotAccountProfile.Valorant, RiotAccountProfile.LeagueTft })
+        {
+            if (mapping.Profiles.TryGetValue(profile.Id(), out var meta) &&
+                !string.IsNullOrEmpty(meta.AccountId) &&
+                string.Equals(live, meta.AccountId, StringComparison.OrdinalIgnoreCase))
+                return profile;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Stable Riot account identifier from session YAML: the <c>sub</c> cookie (PUUID),
+    /// or the <c>sub</c> claim inside <c>id_token</c> when the cookie form is absent.
+    /// </summary>
+    internal static string? AccountIdFromSettings(string contents)
+    {
+        var fromCookie = ExtractSubCookieValue(contents);
+        if (fromCookie is not null)
+            return fromCookie;
+
+        var idToken = ExtractYamlValue(contents, "id_token");
+        if (string.IsNullOrWhiteSpace(idToken) || idToken is "''" or "\"\"" or "~" or "null")
+            return null;
+        return AccountIdFromJwt(idToken.Trim().Trim('"', '\''));
+    }
+
+    /// <summary>
+    /// Cookie-list form used by Riot Client. Entries often look like:
+    /// <c>- domain: ...</c> / <c>name: sub</c> / <c>value: &lt;uuid&gt;</c>
+    /// (field order varies; <c>name</c> is not always on the dash line).
+    /// </summary>
+    private static string? ExtractSubCookieValue(string contents)
+    {
+        // name: sub then a nearby value: <uuid>
+        var nameThenValue = Regex.Match(
+            contents,
+            @"name:\s*[""']?sub[""']?\s*\n(?:[^\n]*\n){0,8}?\s*value:\s*[""']?([0-9a-fA-F-]{36})[""']?",
+            RegexOptions.IgnoreCase | RegexOptions.Multiline);
+        if (nameThenValue.Success)
+            return NormalizeAccountId(nameThenValue.Groups[1].Value);
+
+        // value: <uuid> then a nearby name: sub
+        var valueThenName = Regex.Match(
+            contents,
+            @"value:\s*[""']?([0-9a-fA-F-]{36})[""']?\s*\n(?:[^\n]*\n){0,8}?\s*name:\s*[""']?sub[""']?",
+            RegexOptions.IgnoreCase | RegexOptions.Multiline);
+        if (valueThenName.Success)
+            return NormalizeAccountId(valueThenName.Groups[1].Value);
+
+        // Flat key form (less common).
+        var flat = ExtractYamlValue(contents, "sub");
+        return NormalizeAccountId(flat);
+    }
+
+    private static string? AccountIdFromJwt(string jwt)
+    {
+        try
+        {
+            var parts = jwt.Split('.');
+            if (parts.Length < 2)
+                return null;
+            var payload = parts[1].Replace('-', '+').Replace('_', '/');
+            switch (payload.Length % 4)
+            {
+                case 2: payload += "=="; break;
+                case 3: payload += "="; break;
+            }
+            var json = Encoding.UTF8.GetString(Convert.FromBase64String(payload));
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("sub", out var sub))
+                return NormalizeAccountId(sub.GetString());
+        }
+        catch (Exception ex)
+        {
+            Trace.WriteLine($"Could not parse id_token for account id: {ex.Message}");
+        }
+        return null;
+    }
+
+    private static string? NormalizeAccountId(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        var value = raw.Trim().Trim('"', '\'');
+        if (value.Length is < 32 or > 64)
+            return null;
+        // PUUID is typically 36 chars with hyphens; accept hyphenless hex too.
+        if (!Regex.IsMatch(value, @"^[0-9a-fA-F-]{32,64}$"))
+            return null;
+        return value.ToLowerInvariant();
     }
 
     internal static bool SettingsHaveRefreshToken(string contents)
     {
         var token = ExtractYamlValue(contents, "refresh_token");
-        return !string.IsNullOrWhiteSpace(token) && token is not ("''" or "\"\"" or "~" or "null");
+        if (!string.IsNullOrWhiteSpace(token) && token is not ("''" or "\"\"" or "~" or "null"))
+            return true;
+        // Older Stay signed in layouts persist an ssid cookie instead of a PSL refresh_token.
+        return ExtractSsidCookiePresent(contents);
+    }
+
+    private static bool ExtractSsidCookiePresent(string contents)
+    {
+        var match = Regex.Match(
+            contents,
+            @"name:\s*[""']?ssid[""']?\s*\n(?:[^\n]*\n){0,8}?\s*value:\s*[""']?(\S+)[""']?",
+            RegexOptions.IgnoreCase | RegexOptions.Multiline);
+        if (!match.Success)
+            return false;
+        var value = match.Groups[1].Value.Trim().Trim('"', '\'');
+        return !string.IsNullOrEmpty(value) && value is not ("~" or "null");
     }
 
     internal static bool IsSessionExpired(string contents)
@@ -629,6 +746,11 @@ internal static class RiotAccountStore
     internal sealed class ProfileMeta
     {
         public string? SavedAt { get; set; }
-        public string? Fingerprint { get; set; }
+
+        /// <summary>
+        /// Stable Riot account id (PUUID from the <c>sub</c> cookie / token claim).
+        /// Must not be derived from refresh_token — that value rotates during a session.
+        /// </summary>
+        public string? AccountId { get; set; }
     }
 }

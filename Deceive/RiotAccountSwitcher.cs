@@ -52,11 +52,13 @@ internal static class RiotAccountSwitcher
 
         try
         {
-            // Already on the mapped account: never restore an older copy over fresher live tokens.
-            if (RiotAccountStore.LiveSettingsHasTokens() &&
-                (RiotAccountStore.IsCurrentProfile(target) || RiotAccountStore.LiveMatchesProfile(target)))
+            // Already on the mapped account (stable PUUID / sub match): keep live tokens and
+            // refresh the saved snapshot. Do NOT trust CurrentProfile alone — it goes stale if
+            // the user signs into another account by hand, and would then overwrite the mapped
+            // snapshot with the wrong account.
+            if (RiotAccountStore.LiveSettingsHasTokens() && RiotAccountStore.LiveMatchesProfile(target))
             {
-                Trace.WriteLine($"Account switcher: live session already matches {target.Id()}; refreshing snapshot.");
+                Trace.WriteLine($"Account switcher: live session already matches {target.Id()} by account id; refreshing snapshot.");
                 try
                 {
                     RiotAccountStore.CaptureLiveSession(target);
@@ -233,32 +235,46 @@ internal static class RiotAccountSwitcher
 
     private static void BackupOutgoingIfPossible()
     {
-        var mapping = RiotAccountStore.LoadMapping();
-        if (string.IsNullOrEmpty(mapping.CurrentProfile) || !RiotAccountStore.LiveSettingsHasTokens())
-            return;
-
-        RiotAccountProfile? outgoing = mapping.CurrentProfile.ToLowerInvariant() switch
-        {
-            "valorant" => RiotAccountProfile.Valorant,
-            "league" => RiotAccountProfile.LeagueTft,
-            _ => null
-        };
-        if (outgoing is null)
+        if (!RiotAccountStore.LiveSettingsHasTokens())
             return;
 
         try
         {
-            mapping.Profiles.TryGetValue(outgoing.Value.Id(), out var meta);
-            var hasFingerprint = !string.IsNullOrEmpty(meta?.Fingerprint);
-            // Refresh the outgoing profile only when the live session is that profile
-            // (or we have never fingerprint-matched it yet and CurrentProfile claims it).
-            if (hasFingerprint && !RiotAccountStore.LiveMatchesProfile(outgoing.Value))
+            // Prefer matching by stable account id so a rotated refresh token still refreshes
+            // the correct saved profile, and a hand-signed-in other account never overwrites it.
+            var matched = RiotAccountStore.FindProfileMatchingLive();
+            if (matched is not null)
             {
-                Trace.WriteLine($"Account switcher: skipped outgoing backup; live session is not {outgoing.Value.Id()}.");
+                Trace.WriteLine($"Account switcher: backing up outgoing {matched.Value.Id()} session (account id match).");
+                RiotAccountStore.CaptureLiveSession(matched.Value);
                 return;
             }
 
-            Trace.WriteLine($"Account switcher: backing up outgoing {outgoing.Value.Id()} session.");
+            // No stored AccountId yet (first runs / legacy mapping): only refresh CurrentProfile
+            // when we also cannot prove a mismatch. Never invent a match from CurrentProfile alone
+            // once an AccountId exists for that profile.
+            var mapping = RiotAccountStore.LoadMapping();
+            if (string.IsNullOrEmpty(mapping.CurrentProfile))
+                return;
+
+            RiotAccountProfile? outgoing = mapping.CurrentProfile.ToLowerInvariant() switch
+            {
+                "valorant" => RiotAccountProfile.Valorant,
+                "league" => RiotAccountProfile.LeagueTft,
+                _ => null
+            };
+            if (outgoing is null)
+                return;
+
+            mapping.Profiles.TryGetValue(outgoing.Value.Id(), out var meta);
+            if (!string.IsNullOrEmpty(meta?.AccountId))
+            {
+                // Live identity missing or different — do not overwrite a known account's snapshot.
+                Trace.WriteLine($"Account switcher: skipped outgoing backup; live session is not proven as {outgoing.Value.Id()}.");
+                return;
+            }
+
+            Trace.WriteLine($"Account switcher: backing up outgoing {outgoing.Value.Id()} session (legacy CurrentProfile, no account id yet).");
             RiotAccountStore.CaptureLiveSession(outgoing.Value);
         }
         catch (Exception ex)
