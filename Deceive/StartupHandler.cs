@@ -52,12 +52,17 @@ internal static class StartupHandler
     /// Actual main function. Wrapped into a separate function so we can catch exceptions.
     private static async Task StartDeceiveAsync(LaunchGame game, string gamePatchline, string? riotClientParams, string? gameParams)
     {
-        // Refuse to do anything if the client is already running, unless we're specifically
-        // allowing that through League/RC's --allow-multiple-clients.
-        if (Utils.IsClientRunning() && !(riotClientParams?.Contains("allow-multiple-clients") ?? false))
+        var clientWasRunning = Utils.IsClientRunning() && !(riotClientParams?.Contains("allow-multiple-clients") ?? false);
+
+        // Note: we no longer force-kill here immediately. Account switching needs a graceful
+        // Riot Client quit first so Stay signed in tokens are flushed. Closing happens after
+        // the game is chosen, inside RiotAccountSwitcher.PrepareForGame.
+
+        if (clientWasRunning)
         {
             var result = MessageBox.Show(
-                "The Riot Client is currently running. In order to mask your online status, the Riot Client needs to be started by Deceive. " +
+                "The Riot Client is currently running. In order to mask your online status (and switch Riot accounts per game), " +
+                "the Riot Client needs to be started by Deceive. " +
                 "Do you want Deceive to stop the Riot Client and games launched by it, so that it can restart with the proper configuration?",
                 DeceiveTitle,
                 MessageBoxButtons.OKCancel,
@@ -67,8 +72,6 @@ internal static class StartupHandler
 
             if (result is not DialogResult.OK)
                 return;
-            Utils.KillProcesses();
-            await Task.Delay(2000); // Riot Client takes a while to die
         }
 
         try
@@ -128,6 +131,11 @@ internal static class StartupHandler
         if (game is LaunchGame.Prompt or LaunchGame.Auto)
             return;
 
+        // Step 2b: Restore the Riot account mapped to this game (Valorant vs League/TFT).
+        var prepare = RiotAccountSwitcher.PrepareForGame(game, clientWasRunning);
+        if (prepare is RiotAccountSwitcher.PrepareResult.Abort)
+            return;
+
         var launchProduct = game switch
         {
             LaunchGame.LoL => "league_of_legends",
@@ -138,6 +146,11 @@ internal static class StartupHandler
             LaunchGame.RiotClient => null,
             var x => throw new Exception("Unexpected LaunchGame: " + x)
         };
+
+        // Missing/expired mapped session: open the client for sign-in without launching the game
+        // on the wrong account.
+        if (prepare is RiotAccountSwitcher.PrepareResult.NeedsSignIn)
+            launchProduct = null;
 
         // Step 3: Start proxy web server for clientconfig
         var proxyServer = new ConfigProxy(port);

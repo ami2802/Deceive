@@ -7,7 +7,7 @@
 
 # :tophat: Deceive
 
-Deceive allows you to appear offline in League of Legends, VALORANT and Legends of Runeterra without any loss of functionality! Talk to your friends, communicate in champion select and queue up together, all while sneakily appearing offline to all your friends.
+Deceive allows you to appear offline in League of Legends, Teamfight Tactics, VALORANT and Legends of Runeterra without any loss of functionality! Talk to your friends, communicate in champion select and queue up together, all while sneakily appearing offline to all your friends.
 
 Once started, Deceive will be a little icon in your notification tray that allows you to manage your chat presence, whether it be online, offline, or mobile.
 
@@ -25,7 +25,10 @@ Yes, you can talk in lobbies just fine. Only your global "presence" is filtered.
 ### How do I use Deceive with a specific game?
 The first time you launch Deceive, you will be able to choose which game to launch and whether to remember that decision. You can also use the Deceive tray icon to launch a different game.
 
-You can also launch Deceive with `lol`, `lor`, or `valorant` as command-line argument to automatically launch your game of choice.
+You can also launch Deceive with `lol`, `teamfighttactics`, `lor`, or `valorant` as command-line argument to automatically launch your game of choice.
+
+### Can Deceive use different Riot accounts for different games?
+This fork can. Sign in once to each account with Stay signed in, then use the tray menu **Riot Accounts** to save the current sign-in as the VALORANT account or the League / TFT account. Later launches restore the matching session automatically. No passwords are stored — only encrypted copies of Riot's own Stay signed in session files under `%APPDATA%\Deceive\accounts`.
 
 ### Is this approved by Riot?
 Riot has confirmed that [you won't get banned](https://i.thijsmolendijk.nl/deceive_ok.png) for using Deceive. It may break at any time though.

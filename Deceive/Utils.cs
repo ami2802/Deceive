@@ -91,6 +91,7 @@ internal static class Utils
         riotCandidates.AddRange(Process.GetProcessesByName("LeagueClient"));
         riotCandidates.AddRange(Process.GetProcessesByName("LoR"));
         riotCandidates.AddRange(Process.GetProcessesByName("VALORANT-Win64-Shipping"));
+        riotCandidates.AddRange(Process.GetProcessesByName("TFTClient-Win64-Shipping"));
         riotCandidates.AddRange(Process.GetProcessesByName("RiotClientServices"));
         return riotCandidates;
     }
@@ -100,6 +101,54 @@ internal static class Utils
 
     // Checks if there is a running LCU/LoR/VALORANT/RC or Deceive instance.
     public static bool IsClientRunning() => GetProcesses().Any();
+
+    /// <summary>
+    /// Ask Riot Client to exit normally so it can flush Stay signed in tokens to disk.
+    /// Falls back to Kill if the process ignores CloseMainWindow within <paramref name="timeout"/>.
+    /// Game processes are left for <see cref="KillProcesses"/>.
+    /// </summary>
+    public static void GracefulStopRiotClient(TimeSpan timeout)
+    {
+        foreach (var process in Process.GetProcessesByName("RiotClientServices"))
+        {
+            try
+            {
+                process.Refresh();
+                if (process.HasExited)
+                    continue;
+
+                Trace.WriteLine($"Requesting graceful exit for RiotClientServices pid={process.Id}");
+                var closed = false;
+                try
+                {
+                    closed = process.CloseMainWindow();
+                }
+                catch (InvalidOperationException)
+                {
+                    // Process may have exited between Refresh and CloseMainWindow.
+                }
+
+                if (closed)
+                {
+                    if (process.WaitForExit((int)timeout.TotalMilliseconds))
+                        continue;
+                    Trace.WriteLine($"RiotClientServices pid={process.Id} did not exit after CloseMainWindow; killing.");
+                }
+
+                process.Refresh();
+                if (!process.HasExited)
+                {
+                    process.Kill();
+                    process.WaitForExit();
+                }
+            }
+            catch (Win32Exception ex)
+            {
+                HandleAccessDenied(ex);
+                throw;
+            }
+        }
+    }
 
     // Kills the running LCU/LoR/VALORANT/RC or Deceive instance, if applicable.
     public static void KillProcesses()
@@ -117,22 +166,26 @@ internal static class Utils
         }
         catch (Win32Exception ex)
         {
-            // thank you C# and your horrible win32 ecosystem integration, I have no clue if this is correct
-            if (ex.NativeErrorCode == -2147467259 || ex.ErrorCode == -2147467259 || ex.ErrorCode == 5 ||
-                ex.NativeErrorCode == 5)
-            {
-                // ERROR_ACCESS_DENIED
-                MessageBox.Show(
-                    "Deceive could not stop existing Riot processes because it does not have the right permissions. Please relaunch this application as an administrator and try again.",
-                    StartupHandler.DeceiveTitle,
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error,
-                    MessageBoxDefaultButton.Button1
-                );
-                Environment.Exit(0);
-            }
+            HandleAccessDenied(ex);
+            throw;
+        }
+    }
 
-            throw ex;
+    private static void HandleAccessDenied(Win32Exception ex)
+    {
+        // thank you C# and your horrible win32 ecosystem integration, I have no clue if this is correct
+        if (ex.NativeErrorCode == -2147467259 || ex.ErrorCode == -2147467259 || ex.ErrorCode == 5 ||
+            ex.NativeErrorCode == 5)
+        {
+            // ERROR_ACCESS_DENIED
+            MessageBox.Show(
+                "Deceive could not stop existing Riot processes because it does not have the right permissions. Please relaunch this application as an administrator and try again.",
+                StartupHandler.DeceiveTitle,
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Error,
+                MessageBoxDefaultButton.Button1
+            );
+            Environment.Exit(0);
         }
     }
 

@@ -201,6 +201,56 @@ internal class MainController : ApplicationContext
 
         var startupStatusMenuItem = new ToolStripMenuItem("Default Status on Startup", null, startupOnline, startupOffline, startupMobile, startupLast);
 
+        var saveValorantItem = new ToolStripMenuItem(
+            "Save current as VALORANT account (" + RiotAccountSwitcher.StatusLabel(RiotAccountProfile.Valorant) + ")",
+            null,
+            (_, _) =>
+            {
+                if (RiotAccountSwitcher.SaveCurrentAs(RiotAccountProfile.Valorant))
+                    UpdateTray();
+            });
+
+        var saveLeagueItem = new ToolStripMenuItem(
+            "Save current as League / TFT account (" + RiotAccountSwitcher.StatusLabel(RiotAccountProfile.LeagueTft) + ")",
+            null,
+            (_, _) =>
+            {
+                if (RiotAccountSwitcher.SaveCurrentAs(RiotAccountProfile.LeagueTft))
+                    UpdateTray();
+            });
+
+        var clearValorantItem = new ToolStripMenuItem("Clear saved VALORANT account", null, (_, _) =>
+        {
+            RiotAccountSwitcher.ClearSaved(RiotAccountProfile.Valorant);
+            UpdateTray();
+        });
+
+        var clearLeagueItem = new ToolStripMenuItem("Clear saved League / TFT account", null, (_, _) =>
+        {
+            RiotAccountSwitcher.ClearSaved(RiotAccountProfile.LeagueTft);
+            UpdateTray();
+        });
+
+        var accountsHelpItem = new ToolStripMenuItem("How account saving works", null, (_, _) =>
+        {
+            MessageBox.Show(
+                "1. Sign into the Riot account you want for a game, with Stay signed in enabled.\n" +
+                "2. Right-click this tray icon → Riot Accounts → Save current as VALORANT or League / TFT.\n" +
+                "3. Repeat for the other account.\n\n" +
+                "After that, launching VALORANT through Deceive restores the VALORANT account automatically, " +
+                "and launching League or TFT restores the League / TFT account. No picker on each launch.\n\n" +
+                "Sessions are stored encrypted under %APPDATA%\\Deceive\\accounts. Passwords are never saved.",
+                StartupHandler.DeceiveTitle,
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information,
+                MessageBoxDefaultButton.Button1
+            );
+        });
+
+        var riotAccountsMenuItem = new ToolStripMenuItem("Riot Accounts", null,
+            saveValorantItem, saveLeagueItem, new ToolStripSeparator(), clearValorantItem, clearLeagueItem,
+            new ToolStripSeparator(), accountsHelpItem);
+
         var restartWithDifferentGameItem = new ToolStripMenuItem("Restart and launch a different game", null, (_, _) =>
         {
             var result = MessageBox.Show(
@@ -214,8 +264,9 @@ internal class MainController : ApplicationContext
             if (result is not DialogResult.OK)
                 return;
 
-            Utils.KillProcesses();
-            Thread.Sleep(2000);
+            // Graceful quit first so the outgoing Stay signed in session can be refreshed on next launch.
+            RiotAccountSwitcher.CloseRiotForSessionWork(offerCancel: false);
+            Thread.Sleep(500);
 
             Persistence.SetDefaultLaunchGame(LaunchGame.Prompt);
             Process.Start(Application.ExecutablePath);
@@ -235,6 +286,7 @@ internal class MainController : ApplicationContext
             if (result is not DialogResult.OK)
                 return;
 
+            Utils.GracefulStopRiotClient(TimeSpan.FromSeconds(8));
             Utils.KillProcesses();
             SaveStatus();
             Application.Exit();
@@ -247,10 +299,13 @@ internal class MainController : ApplicationContext
 
         TrayIcon.ContextMenuStrip.Items.AddRange(new ToolStripItem[]
         {
-            aboutMenuItem, EnabledMenuItem, typeMenuItem, startupStatusMenuItem, mucMenuItem, sendTestMsg, restartWithDifferentGameItem, quitMenuItem
+            aboutMenuItem, EnabledMenuItem, typeMenuItem, startupStatusMenuItem, mucMenuItem, riotAccountsMenuItem, sendTestMsg, restartWithDifferentGameItem, quitMenuItem
         });
 #else
-        TrayIcon.ContextMenuStrip.Items.AddRange(new ToolStripItem[] { aboutMenuItem, EnabledMenuItem, typeMenuItem, startupStatusMenuItem, mucMenuItem, restartWithDifferentGameItem, quitMenuItem });
+        TrayIcon.ContextMenuStrip.Items.AddRange(new ToolStripItem[]
+        {
+            aboutMenuItem, EnabledMenuItem, typeMenuItem, startupStatusMenuItem, mucMenuItem, riotAccountsMenuItem, restartWithDifferentGameItem, quitMenuItem
+        });
 #endif
     }
 
