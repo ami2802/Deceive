@@ -9,15 +9,7 @@ internal partial class GamePromptForm : Form
 
     internal GamePromptForm() => InitializeComponent();
 
-    private void OnFormLoad(object sender, EventArgs e)
-    {
-        Text = StartupHandler.DeceiveTitle;
-        // Make it obvious which game families already have a saved Riot account.
-        label1.AutoSize = false;
-        label1.Location = new System.Drawing.Point(10, 4);
-        label1.Size = new System.Drawing.Size(450, 24);
-        label1.Text = "Launch a game  ·  " + RiotAccountSwitcher.SavedAccountsSummary();
-    }
+    private void OnFormLoad(object sender, EventArgs e) => Text = StartupHandler.DeceiveTitle;
 
     private void OnLoLLaunch(object sender, EventArgs e) => HandleLaunchChoiceAsync(LaunchGame.LoL);
 

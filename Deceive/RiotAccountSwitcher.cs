@@ -8,6 +8,7 @@ namespace Deceive;
 /// <summary>
 /// Prepares the live Riot Client session for a game launch, and saves the
 /// currently signed-in session as a mapped profile from the tray menu.
+/// Tray save is independent of which game was launched.
 /// </summary>
 internal static class RiotAccountSwitcher
 {
@@ -73,11 +74,27 @@ internal static class RiotAccountSwitcher
             var health = RiotAccountStore.CheckSavedSessionHealth(target);
             if (health is not RiotAccountStore.SessionHealth.Valid)
             {
-                ShowNeedsSignInDialog(target, health);
+                var reason = health switch
+                {
+                    RiotAccountStore.SessionHealth.Expired =>
+                        $"The saved {target.DisplayName()} account session has expired.",
+                    _ =>
+                        $"No saved {target.DisplayName()} account session was found."
+                };
+
+                MessageBox.Show(
+                    reason + "\n\n" +
+                    "Deceive will open the Riot Client sign-in screen so you can sign in with Stay signed in, " +
+                    "then use the tray menu: Riot Accounts → Save current as " + target.DisplayName() + " account.\n\n" +
+                    "The previous account will not be launched for this game.",
+                    StartupHandler.DeceiveTitle,
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button1
+                );
 
                 try
                 {
-                    // Refresh any other mapped account that owns the live tokens before clearing.
                     BackupOutgoingIfPossible();
                     RiotAccountStore.ClearLiveSessionForLogin();
                 }
@@ -96,35 +113,29 @@ internal static class RiotAccountSwitcher
         }
         catch (Exception ex)
         {
+            // Restore failures roll live state back when possible. Do not clear the live
+            // session here — that used to wipe a working sign-in after a failed optional
+            // file delete and made a good VALORANT save look lost.
             Trace.WriteLine($"Account switcher: prepare failed: {ex}");
             MessageBox.Show(
                 "Deceive could not switch to the " + target.DisplayName() + " Riot account:\n\n" +
                 ex.Message + "\n\n" +
-                "The game will not be launched with the previous account. " +
-                "Sign in again and save the account from the tray menu if needed.",
+                "The game will not be launched. Your saved account files were not deleted. " +
+                "Try again, or sign in and use Riot Accounts → Save current as " + target.DisplayName() + " if needed.",
                 StartupHandler.DeceiveTitle,
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Error,
                 MessageBoxDefaultButton.Button1
             );
 
-            try
-            {
-                RiotAccountStore.ClearLiveSessionForLogin();
-            }
-            catch (Exception clearEx)
-            {
-                Trace.WriteLine($"Account switcher: clear after failure also failed: {clearEx}");
-            }
-
-            return PrepareResult.NeedsSignIn;
+            return PrepareResult.Abort;
         }
     }
 
     /// <summary>
     /// Save the currently signed-in Riot session as the given profile.
-    /// Closes Riot first so session tokens are flushed to disk, keeps Deceive alive,
-    /// then relaunches the Riot Client if it was running.
+    /// Independent of which game Deceive launched. Closes Riot so tokens flush,
+    /// keeps Deceive alive, then relaunches the Riot Client if it was running.
     /// </summary>
     internal static bool SaveCurrentAs(RiotAccountProfile profile)
     {
@@ -144,7 +155,6 @@ internal static class RiotAccountSwitcher
 
         if (!CloseRiotForSessionWork(offerCancel: false))
         {
-            // If close failed, resume watching whatever is still running.
             StartupHandler.WatchRiotClient();
             MessageBox.Show(
                 "Deceive could not close the Riot Client. Close it manually, then try saving again.",
@@ -175,10 +185,7 @@ internal static class RiotAccountSwitcher
 
             MessageBox.Show(
                 "Saved the current sign-in as the " + profile.DisplayName() + " account.\n\n" +
-                "This is stored under %APPDATA%\\Deceive\\accounts and survives quitting Deceive.\n" +
-                "Launch " + profile.DisplayName() + " through Deceive to use it automatically.\n\n" +
-                OtherProfileHint(profile) + "\n\n" +
-                SavedAccountsSummary(),
+                "When you launch " + profile.DisplayName() + " through Deceive, this account will be restored automatically.",
                 StartupHandler.DeceiveTitle,
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information,
@@ -282,7 +289,6 @@ internal static class RiotAccountSwitcher
             mapping.Profiles.TryGetValue(outgoing.Value.Id(), out var meta);
             if (!string.IsNullOrEmpty(meta?.AccountId))
             {
-                // Live identity missing or different — do not overwrite a known account's snapshot.
                 Trace.WriteLine($"Account switcher: skipped outgoing backup; live session is not proven as {outgoing.Value.Id()}.");
                 return;
             }
@@ -349,58 +355,6 @@ internal static class RiotAccountSwitcher
             RiotAccountStore.SessionHealth.Expired => "expired" + when,
             _ => "not saved"
         };
-    }
-
-    /// <summary>One-line summary for tray balloons and the game picker.</summary>
-    internal static string SavedAccountsSummary()
-    {
-        return "VALORANT: " + StatusLabel(RiotAccountProfile.Valorant) +
-               "  |  League / TFT: " + StatusLabel(RiotAccountProfile.LeagueTft);
-    }
-
-    private static void ShowNeedsSignInDialog(RiotAccountProfile target, RiotAccountStore.SessionHealth health)
-    {
-        var reason = health switch
-        {
-            RiotAccountStore.SessionHealth.Expired =>
-                "The saved " + target.DisplayName() + " account session has expired.",
-            _ =>
-                "No saved " + target.DisplayName() + " account was found."
-        };
-
-        var other = target is RiotAccountProfile.Valorant
-            ? RiotAccountProfile.LeagueTft
-            : RiotAccountProfile.Valorant;
-        var otherHealth = RiotAccountStore.CheckSavedSessionHealth(other);
-        var otherNote = otherHealth is RiotAccountStore.SessionHealth.Valid
-            ? "Your " + other.DisplayName() + " account is still saved and will be restored when you launch " +
-              other.DisplayName() + ". It was not deleted.\n\n"
-            : otherHealth is RiotAccountStore.SessionHealth.Expired
-                ? "Your " + other.DisplayName() + " saved session is expired and needs to be saved again separately.\n\n"
-                : "You also still need to save a " + other.DisplayName() + " account (each game family has its own save).\n\n";
-
-        MessageBox.Show(
-            reason + "\n\n" +
-            otherNote +
-            "Deceive will open the Riot Client sign-in screen (not " + target.DisplayName() + " on another account). " +
-            "Sign in with Stay signed in, then use the tray menu: Riot Accounts → Save current as " +
-            target.DisplayName() + " account.\n\n" +
-            SavedAccountsSummary(),
-            StartupHandler.DeceiveTitle,
-            MessageBoxButtons.OK,
-            MessageBoxIcon.Warning,
-            MessageBoxDefaultButton.Button1
-        );
-    }
-
-    private static string OtherProfileHint(RiotAccountProfile justSaved)
-    {
-        var other = justSaved is RiotAccountProfile.Valorant
-            ? RiotAccountProfile.LeagueTft
-            : RiotAccountProfile.Valorant;
-        return RiotAccountStore.CheckSavedSessionHealth(other) is RiotAccountStore.SessionHealth.Valid
-            ? "Your " + other.DisplayName() + " account is also saved."
-            : "Reminder: " + other.DisplayName() + " still needs its own save before Deceive can restore it.";
     }
 
     private static string FormatSavedAt(string iso)

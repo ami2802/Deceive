@@ -256,52 +256,78 @@ internal static class RiotAccountStore
                 CopyPathRaw(live, backupTarget, item.IgnoredNames);
             }
 
-            ClearLiveSession();
+            // Only wipe auth-related live paths. Shared install/metadata paths often need
+            // elevation and must not abort restoring the Stay signed in session.
+            ClearLiveAuthSession();
 
+            var restoredRequired = false;
             foreach (var item in Items)
             {
                 var live = item.ResolveLivePath();
                 if (live is null)
                     continue;
 
-                if (item.Kind == SnapshotKind.File)
+                try
                 {
-                    var source = Path.Combine(snapshotDir, item.SnapshotName + ".bin");
-                    if (!File.Exists(source))
+                    if (item.Kind == SnapshotKind.File)
                     {
+                        var source = Path.Combine(snapshotDir, item.SnapshotName + ".bin");
+                        if (!File.Exists(source))
+                        {
+                            if (item.Required)
+                                throw new InvalidOperationException($"Snapshot missing required file {item.SnapshotName}");
+                            continue;
+                        }
+                        DecryptCopyFile(source, live);
                         if (item.Required)
-                            throw new InvalidOperationException($"Snapshot missing required file {item.SnapshotName}");
-                        continue;
+                            restoredRequired = true;
                     }
-                    DecryptCopyFile(source, live);
+                    else
+                    {
+                        var source = Path.Combine(snapshotDir, item.SnapshotName);
+                        if (!Directory.Exists(source))
+                            continue;
+                        DecryptCopyDirectory(source, live, item.IgnoredNames);
+                    }
                 }
-                else
+                catch (Exception ex) when (!item.Required)
                 {
-                    var source = Path.Combine(snapshotDir, item.SnapshotName);
-                    if (!Directory.Exists(source))
-                        continue;
-                    DecryptCopyDirectory(source, live, item.IgnoredNames);
+                    Trace.WriteLine($"Optional restore skipped for {item.SnapshotName}: {ex.Message}");
                 }
             }
+
+            if (!restoredRequired)
+                throw new InvalidOperationException(
+                    $"Could not restore the required {profile.DisplayName()} session file.");
 
             var mapping = LoadMapping();
             mapping.CurrentProfile = profile.Id();
             if (mapping.Profiles.TryGetValue(profile.Id(), out var meta))
                 meta.AccountId = LiveAccountId() ?? meta.AccountId;
             SaveMapping(mapping);
+            Trace.WriteLine($"Restored {profile.Id()} session from snapshot.");
         }
         catch
         {
             try
             {
-                ClearLiveSession();
+                ClearLiveAuthSession();
                 foreach (var item in Items)
                 {
                     var backup = Path.Combine(rollback, item.SnapshotName);
                     var live = item.ResolveLivePath();
                     if (live is null || !PathExists(backup))
                         continue;
-                    CopyPathRaw(backup, live, item.IgnoredNames);
+                    try
+                    {
+                        CopyPathRaw(backup, live, item.IgnoredNames);
+                    }
+                    catch (Exception copyEx)
+                    {
+                        Trace.WriteLine($"Rollback copy failed for {item.SnapshotName}: {copyEx.Message}");
+                        if (item.Required)
+                            throw;
+                    }
                 }
             }
             catch (Exception rollbackEx)
@@ -380,6 +406,37 @@ internal static class RiotAccountStore
         }
     }
 
+    /// <summary>
+    /// Remove live Riot auth session files needed before restoring a snapshot.
+    /// Does not touch install Config / ProgramData metadata (permission failures there
+    /// previously aborted restore and left the user on the sign-in screen despite a good save).
+    /// </summary>
+    internal static void ClearLiveAuthSession()
+    {
+        foreach (var item in Items)
+        {
+            if (item.SnapshotName is "InstallConfig" or "RiotMetadata")
+                continue;
+
+            var live = item.ResolveLivePath();
+            if (live is null || !PathExists(live))
+                continue;
+            if (IsUnderAccountsRoot(live))
+                continue;
+
+            try
+            {
+                DeletePath(live);
+            }
+            catch (Exception ex)
+            {
+                if (item.Required)
+                    throw;
+                Trace.WriteLine($"Optional clear skipped for {item.SnapshotName}: {ex.Message}");
+            }
+        }
+    }
+
     internal static void ClearLiveSession()
     {
         foreach (var item in Items)
@@ -387,7 +444,16 @@ internal static class RiotAccountStore
             var live = item.ResolveLivePath();
             if (live is null)
                 continue;
-            DeletePath(live);
+            try
+            {
+                DeletePath(live);
+            }
+            catch (Exception ex)
+            {
+                if (item.Required)
+                    throw;
+                Trace.WriteLine($"Optional clear skipped for {item.SnapshotName}: {ex.Message}");
+            }
         }
     }
 

@@ -126,14 +126,20 @@ internal static class StartupHandler
         }
 
         // If launching "auto", use the persisted launch game (which defaults to prompt).
+        // A remembered non-Prompt value skips the picker — log that so tray-save sessions
+        // are not confused with a different game choice.
         if (game is LaunchGame.Auto)
+        {
             game = Persistence.GetDefaultLaunchGame();
+            Trace.WriteLine($"LaunchGame.Auto resolved to persisted default: {game}");
+        }
 
         // If prompt, display dialog.
         if (game is LaunchGame.Prompt)
         {
             new GamePromptForm().ShowDialog();
             game = GamePromptForm.SelectedGame;
+            Trace.WriteLine($"Game prompt selected: {game}");
         }
 
         // If we don't have a concrete game by now, the user has cancelled and nothing we can do.
