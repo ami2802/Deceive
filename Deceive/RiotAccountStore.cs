@@ -324,6 +324,7 @@ internal static class RiotAccountStore
     /// <summary>
     /// Remove live session files so the Riot Client opens on the sign-in screen
     /// instead of silently using another account. Keeps the trusted-device cookie when possible.
+    /// Never deletes Deceive's saved snapshots under <see cref="AccountsRoot"/>.
     /// </summary>
     internal static void ClearLiveSessionForLogin()
     {
@@ -337,6 +338,13 @@ internal static class RiotAccountStore
             if (live is null || !PathExists(live))
                 continue;
 
+            // Refuse to touch anything under Deceive's own accounts folder.
+            if (IsUnderAccountsRoot(live))
+            {
+                Trace.WriteLine($"Refusing to clear path under accounts root: {live}");
+                continue;
+            }
+
             if (item.SnapshotName.EndsWith("PrivateSettings.yaml", StringComparison.OrdinalIgnoreCase)
                 && File.Exists(live))
             {
@@ -348,9 +356,28 @@ internal static class RiotAccountStore
             }
         }
 
+        // Only clear the "which profile is live" marker. Saved profile snapshots stay intact.
         var mapping = LoadMapping();
+        var kept = string.Join(", ", mapping.Profiles.Keys);
         mapping.CurrentProfile = null;
         SaveMapping(mapping);
+        Trace.WriteLine($"Cleared live Riot session for sign-in. Saved profiles kept: [{kept}]");
+    }
+
+    private static bool IsUnderAccountsRoot(string path)
+    {
+        try
+        {
+            var full = Path.GetFullPath(path);
+            var root = Path.GetFullPath(AccountsRoot)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            return full.StartsWith(root, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     internal static void ClearLiveSession()

@@ -23,9 +23,10 @@ internal class MainController : ApplicationContext
             Icon = Resources.DeceiveIcon,
             Visible = true,
             BalloonTipTitle = StartupHandler.DeceiveTitle,
-            BalloonTipText = "Deceive is currently masking your status. Right-click the tray icon for more options."
+            BalloonTipText = "Deceive is masking your status. " + RiotAccountSwitcher.SavedAccountsSummary() +
+                             " Right-click the tray icon for Riot Accounts and other options."
         };
-        TrayIcon.ShowBalloonTip(5000);
+        TrayIcon.ShowBalloonTip(7000);
 
         LoadStatus();
         UpdateTray();
@@ -236,10 +237,12 @@ internal class MainController : ApplicationContext
             MessageBox.Show(
                 "1. Sign into the Riot account you want for a game, with Stay signed in enabled.\n" +
                 "2. Right-click this tray icon → Riot Accounts → Save current as VALORANT or League / TFT.\n" +
-                "3. Repeat for the other account.\n\n" +
+                "3. Repeat for the other account (each family needs its own save).\n\n" +
                 "After that, launching VALORANT through Deceive restores the VALORANT account automatically, " +
                 "and launching League or TFT restores the League / TFT account. No picker on each launch.\n\n" +
-                "Sessions are stored encrypted under %APPDATA%\\Deceive\\accounts. Passwords are never saved.",
+                "Saves live under %APPDATA%\\Deceive\\accounts and survive quitting Deceive. " +
+                "Launching a game with no save only clears the live sign-in for that setup; it does not delete the other game's snapshot.\n\n" +
+                RiotAccountSwitcher.SavedAccountsSummary(),
                 StartupHandler.DeceiveTitle,
                 MessageBoxButtons.OK,
                 MessageBoxIcon.Information,
